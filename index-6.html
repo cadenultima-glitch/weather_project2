@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sanford SkyStation</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#eef5f6;--card:#fff;--ink:#0d2b36;--mute:#52707a;--line:#cfe0e3;--sun:#f2a900;--sea:#08758a}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#081a21;--card:#102a34;--ink:#e8f4f5;--mute:#9bbac2;--line:#23434f;--sea:#4cc3d6}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:16px}
+h1{font-size:1.3rem;margin:0 0 10px}h2{font-size:1.1rem;margin:24px 0 8px}
+button,input{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:9px 12px}
+button{cursor:pointer}
+form,.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+input{flex:1;min-width:0}
+#results button{display:block;width:100%;text-align:left;margin-bottom:4px}
+#hero{border-radius:20px;padding:22px;color:#fff;background:linear-gradient(#075e9c,#2384b8)}
+#hero.cloud{background:linear-gradient(#3f5b6c,#587888)}
+#hero.storm{background:linear-gradient(#24243f,#4b4a6b)}
+#hero.night{background:linear-gradient(#050d2b,#1b3564)}
+#place{font-size:1.4rem;font-weight:600}
+#temp{font-size:6rem;font-weight:700;line-height:1.1}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-top:12px}
+.grid div{background:var(--card);padding:10px 12px}
+small{color:var(--mute);display:block}
+#hours{display:flex;overflow-x:auto;gap:4px;padding-bottom:8px}
+#hours div{flex:0 0 62px;text-align:center;background:var(--card);border-radius:30px;padding:10px 0}
+.day{display:grid;grid-template-columns:44px 30px 40px 36px 1fr 36px;gap:6px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line)}
+.bar{height:8px;background:var(--line);border-radius:4px;position:relative}
+.bar i{position:absolute;top:0;bottom:0;border-radius:4px;background:linear-gradient(90deg,var(--sea),var(--sun))}
+.alert{border:2px solid #d9480f;background:var(--card);border-radius:12px;padding:10px 12px;margin-top:10px;white-space:pre-line}
+iframe{width:100%;height:380px;border:0;border-radius:12px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Sanford SkyStation</h1>
+<form id="search"><input id="q" placeholder="Search a city or ZIP" aria-label="City or ZIP"><button>Search</button></form>
+<div id="results"></div>
+<div class="row"><button id="here">My location</button><button id="save">Save city</button><button id="unit"></button></div>
+<div class="row" id="saved"></div>
+<p id="status" role="status">Loading weather…</p>
+<div id="wx" hidden>
+<section id="hero"><div id="place"></div><div id="temp"></div><div id="cond"></div></section>
+<div id="alerts" aria-live="polite"></div>
+<div class="grid" id="stats"></div>
+<h2>Next 24 hours</h2><div id="hours"></div>
+<h2>7-day forecast</h2><div id="days"></div>
+<h2>Radar</h2><iframe id="radar" title="Weather radar"></iframe>
+<p><small>Forecast: Open-Meteo. US alerts: National Weather Service. Radar: Windy. Updates every 10 minutes.</small></p>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const HOME={name:'Sanford, Florida',lat:28.8009,lon:-81.2731,us:true};
+const read=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const write=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let city=read('city',HOME),saved=read('saved',[]),metric=read('metric',false),run=0;
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const get=async u=>{const r=await fetch(u);if(!r.ok)throw Error(r.status);return r.json()};
+const CODES=[[0,'Clear','☀️'],[1,'Mostly clear','🌤️'],[2,'Partly cloudy','⛅'],[3,'Cloudy','☁️'],[48,'Fog','🌫️'],[57,'Drizzle','🌦️'],[67,'Rain','🌧️'],[77,'Snow','🌨️'],[82,'Showers','🌦️'],[86,'Snow showers','🌨️'],[99,'Thunderstorms','⛈️']];
+const code=(c,day=1)=>{const x=CODES.find(a=>c<=a[0])||CODES[0];return[x[1],!day&&c<2?'🌙':x[2]]};
+const clock=t=>{const h=+t.slice(11,13);return (h%12||12)+t.slice(13,16)+(h<12?' AM':' PM')};
+const deg=n=>Math.round(n)+'°';
+
+async function load(next=city){
+  const id=++run;
+  $('unit').textContent=metric?'Switch to °F':'Switch to °C';
+  $('status').textContent='Loading '+next.name+'…';
+  const url=`https://api.open-meteo.com/v1/forecast?latitude=${next.lat}&longitude=${next.lon}&timezone=auto&forecast_days=7`
+  +'&current=temperature_2m,apparent_temperature,relative_humidity_2m,dew_point_2m,is_day,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,pressure_msl,uv_index'
+  +'&hourly=temperature_2m,weather_code,precipitation_probability,is_day'
+  +'&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset'
+  +(metric?'':'&temperature_unit=fahrenheit&wind_speed_unit=mph');
+  try{
+    const d=await get(url);
+    if(id!==run)return;
+    city=next;write('city',city);
+    render(d);
+    $('status').textContent='Updated '+new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+    alerts(id);
+  }catch(e){
+    if(id===run)$('status').textContent=`Couldn't load ${next.name}. Check your connection and search again. Chat previews may block live data, so open the file in Firefox.`;
+  }
+}
+
+function render(d){
+  const c=d.current,h=d.hourly,day=d.daily,[text,icon]=code(c.weather_code,c.is_day);
+  $('wx').hidden=false;
+  $('hero').className=!c.is_day?'night':c.weather_code>=51?'storm':c.weather_code>=3?'cloud':'';
+  $('place').textContent=city.name;
+  $('temp').textContent=deg(c.temperature_2m);
+  $('cond').textContent=`${icon} ${text}. Feels like ${deg(c.apparent_temperature)}. High ${deg(day.temperature_2m_max[0])}, low ${deg(day.temperature_2m_min[0])}. Local time of reading: ${clock(c.time)}`;
+  const spd=metric?' km/h':' mph',dir=['N','NE','E','SE','S','SW','W','NW'][Math.round(c.wind_direction_10m/45)%8];
+  let i=h.time.findIndex(t=>t>=c.time.slice(0,13));if(i<0)i=0;
+  $('stats').innerHTML=[
+    ['Wind',`${dir} ${Math.round(c.wind_speed_10m)}${spd}`],['Gusts',Math.round(c.wind_gusts_10m)+spd],
+    ['Humidity',c.relative_humidity_2m+'%'],['Dew point',deg(c.dew_point_2m)],
+    ['Rain chance this hour',(h.precipitation_probability[i]??0)+'%'],['UV index',Math.round(c.uv_index)],
+    ['Pressure',metric?Math.round(c.pressure_msl)+' hPa':(c.pressure_msl*.02953).toFixed(2)+' inHg'],
+    ['Sunrise',day.sunrise[0]?clock(day.sunrise[0]):'None'],['Sunset',day.sunset[0]?clock(day.sunset[0]):'None']
+  ].map(([k,v])=>`<div><small>${k}</small>${v}</div>`).join('');
+  $('hours').innerHTML=h.time.slice(i,i+24).map((t,n)=>`<div><small>${clock(t).replace(':00','')}</small>${code(h.weather_code[i+n],h.is_day[i+n])[1]}<br><b>${deg(h.temperature_2m[i+n])}</b><small>💧${h.precipitation_probability[i+n]??0}%</small></div>`).join('');
+  const lo=Math.min(...day.temperature_2m_min),span=Math.max(...day.temperature_2m_max)-lo||1;
+  $('days').innerHTML=day.time.map((t,n)=>{
+    const a=day.temperature_2m_min[n],b=day.temperature_2m_max[n],[name,ic]=code(day.weather_code[n]);
+    return `<div class="day"><b>${n?new Date(t+'T12:00').toLocaleDateString('en-US',{weekday:'short'}):'Today'}</b><span title="${name}">${ic}</span><small>💧${day.precipitation_probability_max[n]??0}%</small><span>${deg(a)}</span><div class="bar"><i style="left:${(a-lo)/span*100}%;width:${(b-a)/span*100}%"></i></div><span>${deg(b)}</span></div>`}).join('');
+  const src=`https://embed.windy.com/embed2.html?lat=${city.lat}&lon=${city.lon}&zoom=7&overlay=radar&marker=true`;
+  if($('radar').getAttribute('src')!==src)$('radar').src=src;
+  $('alerts').innerHTML='';
+}
+
+async function alerts(id){
+  if(city.us===false){$('alerts').innerHTML='<p><small>Weather alerts are only available for US locations here.</small></p>';return}
+  try{
+    const a=await get(`https://api.weather.gov/alerts/active?point=${(+city.lat).toFixed(4)},${(+city.lon).toFixed(4)}`);
+    if(id!==run)return;
+    $('alerts').innerHTML=a.features.map(({properties:p})=>`<details class="alert"><summary><b>⚠️ ${esc(p.event)}</b><br>${esc(p.headline)}</summary>${esc(p.description)}\n\n${esc(p.instruction)}</details>`).join('')||'<p><small>No active National Weather Service alerts.</small></p>';
+  }catch(e){
+    if(id===run)$('alerts').innerHTML='<p class="alert">Couldn\'t check alerts. See weather.gov for warnings.</p>';
+  }
+}
+
+function chips(){
+  $('saved').replaceChildren(...[HOME,...saved].map(s=>{
+    const b=document.createElement('button');b.textContent=s.name;b.onclick=()=>load(s);return b}));
+}
+$('save').onclick=()=>{
+  const same=s=>s.lat===city.lat&&s.lon===city.lon;
+  if(same(HOME))return;
+  saved=saved.some(same)?saved.filter(s=>!same(s)):[...saved,city];
+  write('saved',saved);chips();
+  $('status').textContent=saved.some(same)?'Saved '+city.name:'Removed '+city.name;
+};
+$('search').onsubmit=async e=>{
+  e.preventDefault();
+  const q=$('q').value.split(',')[0].trim();if(!q)return;
+  $('results').textContent='Searching…';
+  try{
+    const r=(await get('https://geocoding-api.open-meteo.com/v1/search?count=10&name='+encodeURIComponent(q))).results||[];
+    $('results').replaceChildren(...r.map(x=>{
+      const b=document.createElement('button');
+      b.textContent=[x.name,x.admin1,x.country].filter(Boolean).join(', ');
+      b.onclick=()=>{$('results').textContent='';$('q').value='';load({name:b.textContent,lat:x.latitude,lon:x.longitude,us:x.country_code==='US'})};
+      return b}));
+    if(!r.length)$('results').textContent='No match. Try just the city name.';
+  }catch(err){$('results').textContent="Search didn't load. Check your connection and try again."}
+};
+$('here').onclick=()=>{
+  if(!navigator.geolocation){$('status').textContent='This browser can\'t share a location. Search for your city.';return}
+  $('status').textContent='Finding you…';
+  navigator.geolocation.getCurrentPosition(
+    p=>load({name:'My location',lat:p.coords.latitude,lon:p.coords.longitude}),
+    ()=>$('status').textContent='Location not shared. Search for your city instead.',{timeout:15000});
+};
+$('unit').onclick=()=>{metric=!metric;write('metric',metric);$('wx').hidden=true;load()};
+setInterval(()=>load(),600000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+chips();load();
+</script>
+</body>
+</html>
